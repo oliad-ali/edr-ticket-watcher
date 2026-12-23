@@ -8,6 +8,12 @@ PORTAL_URL = "https://passenger.edrsc.com/"
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
+ORIGIN_NAME = os.environ.get("ORIGIN_NAME", "Dire Dawa").strip()
+ORIGIN_CODE = os.environ.get("ORIGIN_CODE", "DIR").strip()
+DEST_NAME = os.environ.get("DEST_NAME", "Adama").strip()
+DEST_CODE = os.environ.get("DEST_CODE", "ADM").strip()
+ROUTE_LABEL = f"{ORIGIN_NAME} -> {DEST_NAME}"
+
 SCREENSHOT_PATH = "debug_page.png"
 CALENDAR_DEBUG_PATH = "calendar_debug.png"
 STATION_DEBUG_PATH = "station_debug.png"
@@ -16,9 +22,9 @@ STATION_DEBUG_PATH = "station_debug.png"
 MAX_DATES_PER_RUN = int(os.environ.get("MAX_DATES_PER_RUN", "7"))
 MAX_RUN_SECONDS = int(os.environ.get("MAX_RUN_SECONDS", "300"))
 
-# Corridor parity optimization: Adama -> Dire Dawa typically runs on odd calendar days.
+# Corridor parity optimization: Dire Dawa -> Adama typically runs on even calendar days.
 # Options: "odd" | "even" | "all"
-PARITY_FILTER = os.environ.get("PARITY_FILTER", "odd").strip().lower()
+PARITY_FILTER = os.environ.get("PARITY_FILTER", "even").strip().lower()
 
 # Send a Telegram report on every run (including when all checked dates are fully booked).
 SEND_EVERY_RUN = os.environ.get("SEND_EVERY_RUN", "true").strip().lower() in (
@@ -286,8 +292,8 @@ def select_one_way_form(page, reload_page: bool = True) -> None:
     if one_way.count():
         one_way.click(timeout=6000)
 
-    fill_station_input(page, r"departure\s*station|from", "Adama", "ADM")
-    fill_station_input(page, r"destination\s*station|to", "Dire Dawa", "DIR")
+    fill_station_input(page, r"departure\s*station|from", ORIGIN_NAME, ORIGIN_CODE)
+    fill_station_input(page, r"destination\s*station|to", DEST_NAME, DEST_CODE)
     select_ethiopian_nationality(page)
 
 
@@ -400,7 +406,7 @@ def click_search_button(page) -> None:
     search_btn.click(timeout=15000)
 
 
-def scan_adama_diredawa_oneway() -> list[str]:
+def scan_diredawa_adama_oneway() -> list[str]:
     findings: list[str] = []
     started_at = time.monotonic()
 
@@ -530,7 +536,7 @@ def scan_adama_diredawa_oneway() -> list[str]:
 
 
 def main() -> None:
-    findings = scan_adama_diredawa_oneway()
+    findings = scan_diredawa_adama_oneway()
     available = [
         item
         for item in findings
@@ -539,7 +545,7 @@ def main() -> None:
     other = [item for item in findings if item not in available]
 
     if available:
-        header = "EDR One Way (Adama -> Dire Dawa, Ethiopian) — SEATS AVAILABLE:"
+        header = f"EDR One Way ({ROUTE_LABEL}, Ethiopian) — SEATS AVAILABLE:"
         body = "\n".join(f"• {item}" for item in available)
         if other:
             body += "\n\nOther dates:\n" + "\n".join(f"• {item}" for item in other)
@@ -549,7 +555,7 @@ def main() -> None:
     elif SEND_EVERY_RUN:
         lines = other if other else ["No enabled/matching dates or no cards returned."]
         msg = (
-            f"EDR One Way (Adama -> Dire Dawa, Ethiopian) — REPORT ({PARITY_FILTER}):\n"
+            f"EDR One Way ({ROUTE_LABEL}, Ethiopian) — REPORT ({PARITY_FILTER}):\n"
             + "\n".join(f"• {item}" for item in lines)
             + f"\n{PORTAL_URL}"
         )
