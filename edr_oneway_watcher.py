@@ -11,20 +11,30 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 SCREENSHOT_PATH = "debug_page.png"
 CALENDAR_DEBUG_PATH = "calendar_debug.png"
 
-# Cap how many non-disabled dates are searched per GitHub Actions run.
-# Set MAX_DATES_PER_RUN=0 to scan all enabled dates without capping.
+# Cap how many dates are searched per run (0 = all matching dates).
 MAX_DATES_PER_RUN = int(os.environ.get("MAX_DATES_PER_RUN", "7"))
 MAX_RUN_SECONDS = int(os.environ.get("MAX_RUN_SECONDS", "300"))
 
-# Matches e.g. "12 seat available", "4 seats available", "1014 seats left"
-SEAT_PATTERN = re.compile(r"(\d+)\s+seats?\s+(?:available|left)", re.IGNORECASE)
+# Corridor parity optimization: Adama -> Dire Dawa typically runs on odd calendar days.
+# Options: "odd" | "even" | "all"
+PARITY_FILTER = os.environ.get("PARITY_FILTER", "odd").strip().lower()
 
-# Matches EDR calendar day buttons (plus fallback selectors)
+CLASS_LEFT_PATTERN = re.compile(
+    r"(Regular Seat|Economy Bed|VIP Bed)\s+(\d+)\s+left", re.IGNORECASE
+)
+FALLBACK_SEAT_PATTERN = re.compile(
+    r"(\d+)\s+seats?\s+(?:available|left)", re.IGNORECASE
+)
+FULLY_BOOKED_DATE_PATTERN = re.compile(
+    r"fully\s+booked\s+on\s+([A-Za-z]+\s+\d{1,2},\s+\d{4})", re.IGNORECASE
+)
+
 DATE_SELECTOR = (
     "button.aspect-square, "
     "[role='gridcell'] button, [role='gridcell'], "
     ".rdp-day:not(.rdp-day_outside), button[data-day]"
 )
+BACKDROP_SELECTOR = "div.fixed.inset-0"
 
 
 def notify_telegram(text: str) -> None:
@@ -36,15 +46,71 @@ def notify_telegram(text: str) -> None:
 
 
 def is_date_disabled(el) -> bool:
-    # Do NOT check for "gray" in class names: available dates use hover:bg-gray-* / text-gray-*.
     disabled_attr = el.get_attribute("disabled") is not None
     aria_disabled = (el.get_attribute("aria-disabled") or "").lower() == "true"
     cls = (el.get_attribute("class") or "").lower()
     return disabled_attr or aria_disabled or "cursor-not-allowed" in cls
 
 
+def matches_parity(day_label: str) -> bool:
+    if PARITY_FILTER == "all":
+        return True
+    if not re.fullmatch(r"\d{1,2}", day_label.strip()):
+        return True
+    day_num = int(day_label.strip())
+    if PARITY_FILTER == "odd":
+        return day_num % 2 == 1
+    if PARITY_FILTER == "even":
+        return day_num % 2 == 0
+    return True
+
+
+def close_calendar_if_open(page) -> None:
+    backdrop = page.locator(BACKDROP_SELECTOR).first
+    if not backdrop.count() or not backdrop.is_visible():
+        return
+
+    for label in (r"^(close|done|cancel|apply|ok)$",):
+        btn = page.locator("button:visible").filter(has_text=re.compile(label, re.I)).first
+        if btn.count():
+            try:
+                btn.click(timeout=3000)
+                page.wait_for_timeout(300)
+                break
+            except Exception:
+                pass
+
+    if backdrop.is_visible():
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(400)
+        except Exception:
+            pass
+
+    if backdrop.is_visible():
+        try:
+            backdrop.click(position={"x": 10, "y": 10}, force=True, timeout=3000)
+            page.wait_for_timeout(300)
+        except Exception:
+            pass
+
+    try:
+        backdrop.wait_for(state="detached", timeout=4000)
+    except Exception:
+        pass
+
+
 def find_date_trigger(page):
+    close_calendar_if_open(page)
+    desktop = page.locator("div.hidden.md\\:block").first
+    scope = desktop if desktop.count() and desktop.is_visible() else page
+
     candidates = [
+        scope.locator("button:visible").filter(
+            has_text=re.compile(
+                r"depart|date|select\s*date|\b[A-Z][a-z]{2}\s+\d{1,2}\b", re.I
+            )
+        ),
         page.locator("button:visible").filter(
             has_text=re.compile(r"depart|date|select\s*date", re.I)
         ),
@@ -60,21 +126,18 @@ def find_date_trigger(page):
         ),
     ]
     for loc in candidates:
-        count = loc.count()
-        for i in range(count):
+        for i in range(loc.count()):
             el = loc.nth(i)
-            if el.is_visible():
+            if el.is_visible() and not el.is_disabled():
                 return el
 
     visible_buttons = page.locator("button:visible")
-    labels = []
-    for i in range(min(visible_buttons.count(), 15)):
-        txt = " ".join((visible_buttons.nth(i).inner_text() or "").split())
-        if txt:
-            labels.append(txt[:50])
+    labels = [
+        " ".join((visible_buttons.nth(i).inner_text() or "").split())[:50]
+        for i in range(min(visible_buttons.count(), 15))
+    ]
     raise RuntimeError(
-        "Could not find a visible date picker trigger. "
-        f"Visible buttons sample: {labels}"
+        f"Could not find an enabled visible date picker trigger. Visible buttons sample: {labels}"
     )
 
 
@@ -86,35 +149,178 @@ def save_screenshot(page, path: str) -> None:
         print(f"Could not save screenshot ({path}): {shot_err}")
 
 
-def log_form_controls(page) -> None:
-    selects = page.locator("select:visible")
-    print(f"Visible <select> count: {selects.count()}")
-    for i in range(min(selects.count(), 5)):
-        opts = [
-            " ".join((o.inner_text() or "").split())
-            for o in selects.nth(i).locator("option").all()[:8]
-        ]
-        print(f"  select[{i}] options sample: {opts}")
+def fill_station_input(page, placeholder_regex: str, station_name: str) -> None:
+    inputs = page.locator("input:visible").filter(has_attribute="placeholder")
+    target = None
+    for i in range(inputs.count()):
+        ph = (inputs.nth(i).get_attribute("placeholder") or "").strip()
+        if re.search(placeholder_regex, ph, re.I):
+            target = inputs.nth(i)
+            break
 
+    if target is None:
+        print(f"Station input matching /{placeholder_regex}/ not found.")
+        return
 
-def select_one_way_form(page) -> None:
-    page.goto(PORTAL_URL, wait_until="domcontentloaded", timeout=45000)
-    page.wait_for_load_state("networkidle", timeout=20000)
+    target.click(timeout=8000)
+    target.fill("")
+    target.type(station_name, delay=60)
+    page.wait_for_timeout(500)
 
-    one_way = page.get_by_role("button", name=re.compile(r"^one\s*way$", re.I)).or_(
-        page.get_by_text(re.compile(r"^one\s*way$", re.I)).first
+    option = (
+        page.locator(
+            "[role='option']:visible, li:visible, button:visible, div[class*='cursor-pointer']:visible"
+        )
+        .filter(has_text=re.compile(rf"^\s*{re.escape(station_name)}\b", re.I))
+        .first
     )
-    if one_way.count() and one_way.first.is_visible():
-        one_way.first.click()
+    if option.count():
+        option.click(timeout=5000)
+        page.wait_for_timeout(300)
+        print(f"Selected station: {station_name}")
+    else:
+        page.keyboard.press("Enter")
+        print(f"Typed station (no dropdown option matched): {station_name}")
 
-    selects = page.locator("select:visible")
-    if selects.count() >= 2:
-        selects.nth(0).select_option(label=re.compile("adama", re.I))
-        selects.nth(1).select_option(label=re.compile("dire dawa", re.I))
 
-    nat_select = page.locator("select:visible", has_text=re.compile("ethiopian", re.I)).first
-    if nat_select.count() and nat_select.is_visible():
-        nat_select.select_option(label=re.compile("ethiopian", re.I))
+def select_ethiopian_nationality(page) -> None:
+    pax_btn = (
+        page.locator("button:visible")
+        .filter(has_text=re.compile(r"passenger|nationality", re.I))
+        .first
+    )
+    if not pax_btn.count():
+        return
+
+    pax_btn.click(timeout=6000)
+    page.wait_for_timeout(400)
+
+    nat_select = page.locator("select:visible").first
+    if nat_select.count():
+        try:
+            nat_select.select_option(label=re.compile("ethiopian", re.I))
+            print("Selected Ethiopian in passenger select.")
+        except Exception:
+            pass
+    else:
+        eth_option = (
+            page.locator("button:visible, [role='option']:visible, label:visible")
+            .filter(has_text=re.compile(r"\bethiopian\b", re.I))
+            .first
+        )
+        if eth_option.count():
+            eth_option.click(timeout=4000)
+            print("Selected Ethiopian option.")
+
+    for done_label in (r"^(done|apply|confirm|save|ok)$",):
+        done_btn = (
+            page.locator("button:visible")
+            .filter(has_text=re.compile(done_label, re.I))
+            .first
+        )
+        if done_btn.count():
+            try:
+                done_btn.click(timeout=3000)
+                page.wait_for_timeout(250)
+                break
+            except Exception:
+                pass
+
+
+def select_one_way_form(page, reload_page: bool = True) -> None:
+    if reload_page:
+        page.goto(PORTAL_URL, wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_load_state("networkidle", timeout=20000)
+
+    one_way = (
+        page.locator("button:visible")
+        .filter(has_text=re.compile(r"^one\s*way$", re.I))
+        .first
+    )
+    if one_way.count():
+        one_way.click(timeout=6000)
+
+    fill_station_input(page, r"departure\s*station|from", "Adama")
+    fill_station_input(page, r"destination\s*station|to", "Dire Dawa")
+    select_ethiopian_nationality(page)
+
+
+def is_fully_booked_card_visible(page) -> tuple[bool, str]:
+    card_heading = (
+        page.locator("div.card h2:visible")
+        .filter(has_text=re.compile(r"^fully\s+booked$", re.I))
+        .first
+    )
+    body_text = page.inner_text("body")
+    if card_heading.count() or re.search(r"\bfully\s+booked\b", body_text, re.I):
+        m = FULLY_BOOKED_DATE_PATTERN.search(body_text)
+        return True, (m.group(1) if m else "")
+    return False, ""
+
+
+def click_change_date_if_present(page) -> bool:
+    change_btn = (
+        page.locator("div.card button:visible, button.btn-primary:visible")
+        .filter(has_text=re.compile(r"change\s+date", re.I))
+        .first
+    )
+    if change_btn.count():
+        change_btn.scroll_into_view_if_needed()
+        change_btn.click(timeout=10000)
+        page.wait_for_timeout(600)
+        return True
+    return False
+
+
+def extract_result_cards(page, fallback_day_label: str) -> list[str]:
+    cards = page.locator("div.card:visible")
+    results: list[str] = []
+
+    for i in range(cards.count()):
+        card_text = " ".join((cards.nth(i).inner_text() or "").split())
+        if not card_text or re.search(r"\bfully\s+booked\b", card_text, re.I):
+            continue
+
+        train_match = re.search(r"\b(EDR-\d+)\b", card_text, re.IGNORECASE)
+        train_code = train_match.group(1).upper() if train_match else "Train"
+
+        price_match = re.search(r"(ETB\s*[\d,]+(?:\.\d+)?)", card_text, re.IGNORECASE)
+        price = price_match.group(1) if price_match else ""
+
+        route_date_match = re.search(
+            r"([A-Za-z]{3}\s+\d{1,2}\s*·\s*(?:Morning|Afternoon|Evening|Night))",
+            card_text,
+            re.IGNORECASE,
+        )
+        slot_label = (
+            route_date_match.group(1)
+            if route_date_match
+            else f"Day {fallback_day_label}"
+        )
+
+        class_matches = CLASS_LEFT_PATTERN.findall(card_text)
+        if class_matches:
+            non_zero = [
+                (cls_name, int(num))
+                for cls_name, num in class_matches
+                if int(num) > 0
+            ]
+            if non_zero:
+                counts_str = ", ".join(
+                    f"{cls_name}: {num} left" for cls_name, num in non_zero
+                )
+                price_part = f" | {price}" if price else ""
+                results.append(
+                    f"{slot_label} ({train_code}{price_part}) -> {counts_str}"
+                )
+        else:
+            fallback_nums = FALLBACK_SEAT_PATTERN.findall(card_text)
+            if fallback_nums:
+                results.append(
+                    f"{slot_label} ({train_code}) -> {', '.join(fallback_nums)} seat(s) available"
+                )
+
+    return results
 
 
 def collect_enabled_dates(page) -> list[tuple[str, int]]:
@@ -124,13 +330,33 @@ def collect_enabled_dates(page) -> list[tuple[str, int]]:
     print(f"Calendar locator visible count: {vis_count}")
 
     enabled_dates: list[tuple[str, int]] = []
+    disabled_count = 0
     for idx in range(vis_count):
         btn = vis_locator.nth(idx)
         label = (btn.inner_text() or btn.get_attribute("aria-label") or "").strip()
-        if re.fullmatch(r"\d{1,2}", label) and not is_date_disabled(btn):
-            enabled_dates.append((label, idx))
+        if not re.fullmatch(r"\d{1,2}", label):
+            continue
+        if is_date_disabled(btn):
+            disabled_count += 1
+            continue
+        enabled_dates.append((label, idx))
 
+    print(
+        f"Calendar day summary -> enabled: {len(enabled_dates)}, disabled/unreleased: {disabled_count}"
+    )
     return enabled_dates
+
+
+def click_search_button(page) -> None:
+    search_btn = (
+        page.locator(
+            "button[type='submit']:visible, button.btn-primary:visible, button:visible"
+        )
+        .filter(has_text=re.compile(r"^search(\s+trains)?$", re.I))
+        .first
+    )
+    search_btn.scroll_into_view_if_needed()
+    search_btn.click(timeout=15000)
 
 
 def scan_adama_diredawa_oneway() -> list[str]:
@@ -141,8 +367,7 @@ def scan_adama_diredawa_oneway() -> list[str]:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1366, "height": 900})
         try:
-            select_one_way_form(page)
-            log_form_controls(page)
+            select_one_way_form(page, reload_page=True)
 
             trigger = find_date_trigger(page)
             trigger.scroll_into_view_if_needed()
@@ -153,14 +378,25 @@ def scan_adama_diredawa_oneway() -> list[str]:
                 save_screenshot(page, CALENDAR_DEBUG_PATH)
                 return findings
 
-            page.keyboard.press("Escape")
+            close_calendar_if_open(page)
+
+            if PARITY_FILTER in ("odd", "even"):
+                before_parity = len(enabled_dates)
+                enabled_dates = [
+                    (lbl, idx)
+                    for (lbl, idx) in enabled_dates
+                    if matches_parity(lbl)
+                ]
+                print(
+                    f"Parity filter ({PARITY_FILTER}): kept {len(enabled_dates)} of {before_parity} enabled dates."
+                )
 
             total_enabled = len(enabled_dates)
             if MAX_DATES_PER_RUN > 0:
                 enabled_dates = enabled_dates[:MAX_DATES_PER_RUN]
             print(
-                f"Scanning {len(enabled_dates)} of {total_enabled} enabled dates "
-                f"(MAX_DATES_PER_RUN={MAX_DATES_PER_RUN})."
+                f"Scanning {len(enabled_dates)} of {total_enabled} candidate dates "
+                f"(MAX_DATES_PER_RUN={MAX_DATES_PER_RUN}, PARITY_FILTER={PARITY_FILTER})."
             )
 
             for checked_count, (label, idx) in enumerate(enabled_dates, start=1):
@@ -178,26 +414,41 @@ def scan_adama_diredawa_oneway() -> list[str]:
                 page.wait_for_timeout(600)
 
                 day_buttons = page.locator(f"{DATE_SELECTOR}:visible")
-                if idx >= day_buttons.count():
+                if idx >= day_buttons.count() or is_date_disabled(day_buttons.nth(idx)):
+                    close_calendar_if_open(page)
                     continue
-                day_buttons.nth(idx).click(timeout=15000)
 
-                search_btn = page.get_by_role(
-                    "button", name=re.compile(r"^search(\s+trains)?$", re.I)
-                ).first
-                search_btn.click(timeout=15000)
+                actual_label = (day_buttons.nth(idx).inner_text() or "").strip()
+                if actual_label and actual_label != label:
+                    print(
+                        f"Warning: index {idx} text changed from {label} to {actual_label}; skipping."
+                    )
+                    close_calendar_if_open(page)
+                    continue
+
+                day_buttons.nth(idx).click(timeout=15000)
+                close_calendar_if_open(page)
+
+                click_search_button(page)
                 page.wait_for_timeout(2500)
 
-                body_text = page.inner_text("body")
-                if re.search(r"fully\s*booked", body_text, re.IGNORECASE):
-                    select_one_way_form(page)
+                fully_booked, booked_date = is_fully_booked_card_visible(page)
+                if fully_booked:
+                    print(
+                        f"Skip day {label}"
+                        + (f" ({booked_date})" if booked_date else "")
+                        + ": Fully booked"
+                    )
+                    if not click_change_date_if_present(page):
+                        select_one_way_form(page, reload_page=True)
                     continue
 
-                matches = SEAT_PATTERN.findall(body_text)
-                if matches:
-                    findings.append(f"Day {label}: {', '.join(matches)}")
+                card_findings = extract_result_cards(page, label)
+                if card_findings:
+                    findings.extend(card_findings)
 
-                select_one_way_form(page)
+                if not click_change_date_if_present(page):
+                    select_one_way_form(page, reload_page=True)
         except Exception:
             save_screenshot(page, SCREENSHOT_PATH)
             raise
@@ -212,7 +463,7 @@ def main() -> None:
     if findings:
         msg = (
             "EDR One Way (Adama -> Dire Dawa, Ethiopian):\n"
-            + "\n".join(f"• {item} seat(s) available" for item in findings)
+            + "\n".join(f"• {item}" for item in findings)
             + f"\n{PORTAL_URL}"
         )
         notify_telegram(msg)
