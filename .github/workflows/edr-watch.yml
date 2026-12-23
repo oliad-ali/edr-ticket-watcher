@@ -2,7 +2,10 @@ name: EDR Both Directions Watcher
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # Runs once an hour at :07 past the hour (~1,440 min/month, under the 2,000-min private repo limit)
+    - cron: "7 * * * *"
+    # Alternative: every 30 min during daytime only (07:00–22:30 EAT / 04:00–19:30 UTC):
+    # - cron: "7,37 4-19 * * *"
   workflow_dispatch:
     inputs:
       max_dates_per_run:
@@ -46,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Verify script version
         run: |
@@ -54,7 +57,7 @@ jobs:
           grep -n "ADM_DIR_PARITY\|DIR_ADM_PARITY\|scan_leg\|LEGS" edr_oneway_watcher.py
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -78,7 +81,7 @@ jobs:
 
       - name: Upload debug screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: playwright-debug
           path: |
