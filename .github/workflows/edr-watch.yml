@@ -1,4 +1,4 @@
-name: EDR Round-Trip Watcher
+name: EDR Both Directions Watcher
 
 on:
   schedule:
@@ -6,26 +6,30 @@ on:
   workflow_dispatch:
     inputs:
       max_dates_per_run:
-        description: "Max outbound dates to check per run (0 = all enabled dates)"
+        description: "Max matching dates per leg (0 = all enabled dates)"
         required: false
         default: "0"
         type: string
-      min_return_gap:
-        description: "Minimum day-number gap between departure and return (0 = same-day/next)"
+      adm_dir_parity:
+        description: "Adama -> Dire Dawa parity filter (odd, even, all)"
         required: false
-        default: "0"
-        type: string
-      parity_filter:
-        description: "Outbound calendar day parity filter (all, odd, even)"
-        required: false
-        default: "all"
+        default: "odd"
         type: choice
         options:
-          - all
           - odd
           - even
+          - all
+      dir_adm_parity:
+        description: "Dire Dawa -> Adama parity filter (even, odd, all)"
+        required: false
+        default: "even"
+        type: choice
+        options:
+          - even
+          - odd
+          - all
       send_every_run:
-        description: "Send Telegram status report even when no seats are available"
+        description: "Send combined Telegram status report even when no seats are available"
         required: false
         default: "true"
         type: choice
@@ -34,11 +38,11 @@ on:
           - "false"
 
 concurrency:
-  group: edr-roundtrip-watcher-${{ github.ref }}
+  group: edr-both-oneway-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  check-roundtrip-tickets:
+  check-both-legs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -47,7 +51,7 @@ jobs:
       - name: Verify script version
         run: |
           git rev-parse --short HEAD
-          grep -n "MIN_RETURN_GAP\|scan_roundtrip\|select_round_trip_form\|result_rt_" edr_roundtrip_watcher.py
+          grep -n "ADM_DIR_PARITY\|DIR_ADM_PARITY\|scan_leg\|LEGS" edr_oneway_watcher.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -61,29 +65,27 @@ jobs:
       - name: Install Playwright Chromium
         run: playwright install --with-deps chromium
 
-      - name: Run EDR round-trip watcher
+      - name: Run EDR both-directions watcher
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          ORIGIN_NAME: "Adama"
-          ORIGIN_CODE: "ADM"
-          DEST_NAME: "Dire Dawa"
-          DEST_CODE: "DIR"
+          ADM_DIR_PARITY: ${{ inputs.adm_dir_parity || 'odd' }}
+          DIR_ADM_PARITY: ${{ inputs.dir_adm_parity || 'even' }}
           MAX_DATES_PER_RUN: ${{ inputs.max_dates_per_run || '0' }}
-          MIN_RETURN_GAP: ${{ inputs.min_return_gap || '0' }}
-          PARITY_FILTER: ${{ inputs.parity_filter || 'all' }}
           SEND_EVERY_RUN: ${{ inputs.send_every_run || 'true' }}
           MAX_RUN_SECONDS: "300"
-        run: python edr_roundtrip_watcher.py
+        run: python edr_oneway_watcher.py
 
       - name: Upload debug screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-roundtrip-debug
+          name: playwright-debug
           path: |
             debug_page.png
+            debug_*.png
             calendar_debug.png
+            calendar_*.png
             station_debug.png
-            result_rt_*.png
+            result_day_*.png
           if-no-files-found: ignore
