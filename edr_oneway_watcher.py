@@ -10,6 +10,7 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 SCREENSHOT_PATH = "debug_page.png"
 CALENDAR_DEBUG_PATH = "calendar_debug.png"
+STATION_DEBUG_PATH = "station_debug.png"
 
 # Cap how many dates are searched per run (0 = all matching dates).
 MAX_DATES_PER_RUN = int(os.environ.get("MAX_DATES_PER_RUN", "7"))
@@ -149,7 +150,9 @@ def save_screenshot(page, path: str) -> None:
         print(f"Could not save screenshot ({path}): {shot_err}")
 
 
-def fill_station_input(page, placeholder_regex: str, station_name: str) -> None:
+def fill_station_input(
+    page, placeholder_regex: str, station_name: str, station_code: str
+) -> None:
     inputs = page.locator("input[placeholder]:visible")
     target = None
     for i in range(inputs.count()):
@@ -162,25 +165,55 @@ def fill_station_input(page, placeholder_regex: str, station_name: str) -> None:
         print(f"Station input matching /{placeholder_regex}/ not found.")
         return
 
+    target.scroll_into_view_if_needed()
     target.click(timeout=8000)
     target.fill("")
-    target.type(station_name, delay=60)
-    page.wait_for_timeout(500)
+    target.type(station_name, delay=80)
+    page.wait_for_timeout(700)
 
-    option = (
-        page.locator(
-            "[role='option']:visible, li:visible, button:visible, div[class*='cursor-pointer']:visible"
-        )
-        .filter(has_text=re.compile(rf"^\s*{re.escape(station_name)}\b", re.I))
-        .first
+    # EDR dropdown options are <button type="button"> rows containing e.g. "Adama ADM" or "Dire Dawa DIR".
+    name_regex = re.compile(rf"^\s*{re.escape(station_name)}\s*$", re.I)
+    code_regex = re.compile(rf"^\s*{re.escape(station_code)}\s*$", re.I)
+
+    dropdown_btns = page.locator("button:visible").filter(
+        has=page.locator("span", has_text=name_regex)
     )
-    if option.count():
-        option.click(timeout=5000)
-        page.wait_for_timeout(300)
-        print(f"Selected station: {station_name}")
-    else:
+    if dropdown_btns.count() == 0:
+        dropdown_btns = page.locator("button:visible").filter(
+            has=page.locator("span", has_text=code_regex)
+        )
+    if dropdown_btns.count() == 0:
+        dropdown_btns = page.locator("button:visible").filter(
+            has_text=re.compile(
+                rf"\b({re.escape(station_name)}|{re.escape(station_code)})\b", re.I
+            )
+        )
+
+    clicked = False
+    for i in range(dropdown_btns.count()):
+        cand = dropdown_btns.nth(i)
+        txt = " ".join((cand.inner_text() or "").split())
+        if len(txt) <= 60 and not re.search(
+            r"search|depart|destination|passenger|one way|round trip", txt, re.I
+        ):
+            try:
+                cand.click(timeout=4000)
+                page.wait_for_timeout(350)
+                clicked = True
+                print(f"Selected station '{station_name}' ({station_code}) via button: {txt}")
+                break
+            except Exception:
+                continue
+
+    if not clicked:
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(150)
         page.keyboard.press("Enter")
-        print(f"Typed station (no dropdown option matched): {station_name}")
+        page.wait_for_timeout(300)
+        val = (target.input_value() or "").strip()
+        print(f"Fallback station '{station_name}' -> input_value='{val}'")
+        if station_name.lower() not in val.lower() and station_code.lower() not in val.lower():
+            save_screenshot(page, STATION_DEBUG_PATH)
 
 
 def select_ethiopian_nationality(page) -> None:
@@ -240,8 +273,8 @@ def select_one_way_form(page, reload_page: bool = True) -> None:
     if one_way.count():
         one_way.click(timeout=6000)
 
-    fill_station_input(page, r"departure\s*station|from", "Adama")
-    fill_station_input(page, r"destination\s*station|to", "Dire Dawa")
+    fill_station_input(page, r"departure\s*station|from", "Adama", "ADM")
+    fill_station_input(page, r"destination\s*station|to", "Dire Dawa", "DIR")
     select_ethiopian_nationality(page)
 
 
