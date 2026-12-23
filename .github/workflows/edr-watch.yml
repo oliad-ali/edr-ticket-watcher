@@ -19,6 +19,14 @@ on:
           - odd
           - even
           - all
+      send_every_run:
+        description: "Send Telegram status report even when no seats are available"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
 
 jobs:
   check-tickets:
@@ -30,7 +38,7 @@ jobs:
       - name: Verify script version
         run: |
           git rev-parse --short HEAD
-          grep -n "PARITY_FILTER\|extract_result_cards\|click_change_date_if_present\|STATION_DEBUG_PATH" edr_oneway_watcher.py
+          grep -n "PARITY_FILTER\|SEND_EVERY_RUN\|FULLY_BOOKED_PATTERNS\|result_day_" edr_oneway_watcher.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -50,6 +58,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           MAX_DATES_PER_RUN: ${{ inputs.max_dates_per_run || '7' }}
           PARITY_FILTER: ${{ inputs.parity_filter || 'odd' }}
+          SEND_EVERY_RUN: ${{ inputs.send_every_run || 'true' }}
           MAX_RUN_SECONDS: "300"
         run: python edr_oneway_watcher.py
 
@@ -62,4 +71,5 @@ jobs:
             debug_page.png
             calendar_debug.png
             station_debug.png
+            result_day_*.png
           if-no-files-found: ignore
