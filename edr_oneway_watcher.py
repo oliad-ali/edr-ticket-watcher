@@ -150,7 +150,7 @@ def save_screenshot(page, path: str) -> None:
 
 
 def fill_station_input(page, placeholder_regex: str, station_name: str) -> None:
-    inputs = page.locator("input:visible").filter(has_attribute="placeholder")
+    inputs = page.locator("input[placeholder]:visible")
     target = None
     for i in range(inputs.count()):
         ph = (inputs.nth(i).get_attribute("placeholder") or "").strip()
