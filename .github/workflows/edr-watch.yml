@@ -2,7 +2,7 @@ name: EDR One-Way Watcher
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch:
     inputs:
       max_dates_per_run:
