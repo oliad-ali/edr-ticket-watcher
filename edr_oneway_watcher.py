@@ -625,4 +625,17 @@ def main() -> None:
         if any_available
         else "EDR Both Directions (Ethiopian) — REPORT:"
     )
-    msg = f"{header}\n\n" + "\n\
+    msg = f"{header}\n\n" + "\n\n".join(sections) + f"\n\n{PORTAL_URL}"
+
+    if any_available:
+        notify_telegram(msg)
+        print("Combined alert sent.")
+    elif SEND_EVERY_RUN:
+        notify_telegram(msg)
+        print("Combined status report sent.")
+    else:
+        print(msg)
+
+
+if __name__ == "__main__":
+    main()
