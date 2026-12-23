@@ -1,4 +1,4 @@
-name: EDR One-Way Watcher (Dire Dawa -> Adama)
+name: EDR One-Way Watcher
 
 on:
   schedule:
@@ -6,19 +6,19 @@ on:
   workflow_dispatch:
     inputs:
       max_dates_per_run:
-        description: "Max matching dates to check per run (0 = all)"
+        description: "Max matching dates to check per run (0 = all enabled dates)"
         required: false
-        default: "7"
+        default: "0"
         type: string
       parity_filter:
-        description: "Calendar day parity for Dire Dawa -> Adama (even, odd, all)"
+        description: "Calendar day parity filter (all, even, odd)"
         required: false
-        default: "even"
+        default: "all"
         type: choice
         options:
+          - all
           - even
           - odd
-          - all
       send_every_run:
         description: "Send Telegram status report even when no seats are available"
         required: false
@@ -38,7 +38,7 @@ jobs:
       - name: Verify script version
         run: |
           git rev-parse --short HEAD
-          grep -n "PARITY_FILTER\|SEND_EVERY_RUN\|FULLY_BOOKED_PATTERNS\|result_day_\|ORIGIN_NAME" edr_oneway_watcher.py
+          grep -n "PARITY_FILTER\|SEND_EVERY_RUN\|FULLY_BOOKED_PATTERNS\|result_day_\|MAX_DATES_PER_RUN" edr_oneway_watcher.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -56,8 +56,8 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          MAX_DATES_PER_RUN: ${{ inputs.max_dates_per_run || '7' }}
-          PARITY_FILTER: ${{ inputs.parity_filter || 'even' }}
+          MAX_DATES_PER_RUN: ${{ inputs.max_dates_per_run || '0' }}
+          PARITY_FILTER: ${{ inputs.parity_filter || 'all' }}
           SEND_EVERY_RUN: ${{ inputs.send_every_run || 'true' }}
           MAX_RUN_SECONDS: "300"
         run: python edr_oneway_watcher.py
