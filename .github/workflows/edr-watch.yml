@@ -30,7 +30,7 @@ jobs:
       - name: Verify script version
         run: |
           git rev-parse --short HEAD
-          grep -n "PARITY_FILTER\|extract_result_cards\|click_change_date_if_present" edr_oneway_watcher.py
+          grep -n "PARITY_FILTER\|extract_result_cards\|click_change_date_if_present\|STATION_DEBUG_PATH" edr_oneway_watcher.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -61,4 +61,5 @@ jobs:
           path: |
             debug_page.png
             calendar_debug.png
+            station_debug.png
           if-no-files-found: ignore
