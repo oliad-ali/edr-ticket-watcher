@@ -1,6 +1,7 @@
 import os
 import re
 import time
+from datetime import datetime, timedelta, timezone
 import requests
 from playwright.sync_api import sync_playwright
 
@@ -8,23 +9,24 @@ PORTAL_URL = "https://passenger.edrsc.com/"
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
-ORIGIN_NAME = os.environ.get("ORIGIN_NAME", "Dire Dawa").strip()
-ORIGIN_CODE = os.environ.get("ORIGIN_CODE", "DIR").strip()
-DEST_NAME = os.environ.get("DEST_NAME", "Adama").strip()
-DEST_CODE = os.environ.get("DEST_CODE", "ADM").strip()
+ORIGIN_NAME = os.environ.get("ORIGIN_NAME", "Adama").strip()
+ORIGIN_CODE = os.environ.get("ORIGIN_CODE", "ADM").strip()
+DEST_NAME = os.environ.get("DEST_NAME", "Dire Dawa").strip()
+DEST_CODE = os.environ.get("DEST_CODE", "DIR").strip()
 ROUTE_LABEL = f"{ORIGIN_NAME} -> {DEST_NAME}"
+
+EAT = timezone(timedelta(hours=3))
 
 SCREENSHOT_PATH = "debug_page.png"
 CALENDAR_DEBUG_PATH = "calendar_debug.png"
 STATION_DEBUG_PATH = "station_debug.png"
 
-# Cap how many dates are searched per run (0 = all matching dates).
-MAX_DATES_PER_RUN = int(os.environ.get("MAX_DATES_PER_RUN", "7"))
+# 0 = scan ALL available enabled dates from today onward (1 if 1 available, 3 if 3 available).
+MAX_DATES_PER_RUN = int(os.environ.get("MAX_DATES_PER_RUN", "0"))
 MAX_RUN_SECONDS = int(os.environ.get("MAX_RUN_SECONDS", "300"))
 
-# Corridor parity optimization: Dire Dawa -> Adama typically runs on even calendar days.
-# Options: "odd" | "even" | "all"
-PARITY_FILTER = os.environ.get("PARITY_FILTER", "even").strip().lower()
+# Options: "all" | "odd" | "even"
+PARITY_FILTER = os.environ.get("PARITY_FILTER", "all").strip().lower()
 
 # Send a Telegram report on every run (including when all checked dates are fully booked).
 SEND_EVERY_RUN = os.environ.get("SEND_EVERY_RUN", "true").strip().lower() in (
@@ -370,14 +372,23 @@ def extract_result_cards(page, fallback_day_label: str) -> list[str]:
     return results
 
 
-def collect_enabled_dates(page) -> list[tuple[str, int]]:
-    page.wait_for_timeout(800)
+def collect_enabled_dates(page) -> list[str]:
+    try:
+        page.locator(f"{DATE_SELECTOR}:visible").first.wait_for(
+            state="visible", timeout=5000
+        )
+    except Exception:
+        page.wait_for_timeout(800)
+
     vis_locator = page.locator(f"{DATE_SELECTOR}:visible")
     vis_count = vis_locator.count()
     print(f"Calendar locator visible count: {vis_count}")
 
-    enabled_dates: list[tuple[str, int]] = []
+    today_day = datetime.now(EAT).day
+    enabled_dates: list[str] = []
     disabled_count = 0
+    seen_labels: set[str] = set()
+
     for idx in range(vis_count):
         btn = vis_locator.nth(idx)
         label = (btn.inner_text() or btn.get_attribute("aria-label") or "").strip()
@@ -386,7 +397,12 @@ def collect_enabled_dates(page) -> list[tuple[str, int]]:
         if is_date_disabled(btn):
             disabled_count += 1
             continue
-        enabled_dates.append((label, idx))
+        day_num = int(label)
+        if day_num < today_day and len(enabled_dates) == 0 and day_num > 20:
+            continue
+        if label not in seen_labels:
+            seen_labels.add(label)
+            enabled_dates.append(label)
 
     print(
         f"Calendar day summary -> enabled: {len(enabled_dates)}, disabled/unreleased: {disabled_count}"
@@ -406,7 +422,27 @@ def click_search_button(page) -> None:
     search_btn.click(timeout=15000)
 
 
-def scan_diredawa_adama_oneway() -> list[str]:
+def open_calendar_and_find_day(page, label: str):
+    trigger = find_date_trigger(page)
+    trigger.scroll_into_view_if_needed()
+    trigger.click(timeout=15000)
+    try:
+        page.locator(f"{DATE_SELECTOR}:visible").first.wait_for(
+            state="visible", timeout=5000
+        )
+    except Exception:
+        page.wait_for_timeout(800)
+
+    day_buttons = page.locator(f"{DATE_SELECTOR}:visible")
+    for i in range(day_buttons.count()):
+        cand = day_buttons.nth(i)
+        txt = (cand.inner_text() or cand.get_attribute("aria-label") or "").strip()
+        if txt == label and not is_date_disabled(cand):
+            return cand
+    return None
+
+
+def scan_oneway_route() -> list[str]:
     findings: list[str] = []
     started_at = time.monotonic()
 
@@ -430,11 +466,7 @@ def scan_diredawa_adama_oneway() -> list[str]:
 
             if PARITY_FILTER in ("odd", "even"):
                 before_parity = len(enabled_dates)
-                enabled_dates = [
-                    (lbl, idx)
-                    for (lbl, idx) in enabled_dates
-                    if matches_parity(lbl)
-                ]
+                enabled_dates = [lbl for lbl in enabled_dates if matches_parity(lbl)]
                 print(
                     f"Parity filter ({PARITY_FILTER}): kept {len(enabled_dates)} of {before_parity} enabled dates."
                 )
@@ -451,7 +483,7 @@ def scan_diredawa_adama_oneway() -> list[str]:
                 findings.append(f"Calendar: 0 dates matched parity ({PARITY_FILTER})")
                 return findings
 
-            for checked_count, (label, idx) in enumerate(enabled_dates, start=1):
+            for checked_count, label in enumerate(enabled_dates, start=1):
                 elapsed = time.monotonic() - started_at
                 if elapsed >= MAX_RUN_SECONDS:
                     reason = (
@@ -462,31 +494,9 @@ def scan_diredawa_adama_oneway() -> list[str]:
                     findings.append(reason)
                     break
 
-                trigger = find_date_trigger(page)
-                trigger.scroll_into_view_if_needed()
-                trigger.click(timeout=15000)
-                page.wait_for_timeout(600)
-
-                day_buttons = page.locator(f"{DATE_SELECTOR}:visible")
-                btn_count = day_buttons.count()
-                if idx >= btn_count:
-                    reason = f"Day {label}: skipped (calendar count changed {btn_count} <= {idx})"
-                    print(reason)
-                    findings.append(reason)
-                    close_calendar_if_open(page)
-                    continue
-
-                target_btn = day_buttons.nth(idx)
-                if is_date_disabled(target_btn):
-                    reason = f"Day {label}: skipped (became disabled)"
-                    print(reason)
-                    findings.append(reason)
-                    close_calendar_if_open(page)
-                    continue
-
-                actual_label = (target_btn.inner_text() or "").strip()
-                if actual_label and actual_label != label:
-                    reason = f"Day {label}: skipped (index shifted to {actual_label})"
+                target_btn = open_calendar_and_find_day(page, label)
+                if target_btn is None:
+                    reason = f"Day {label}: skipped (no longer enabled or not in calendar)"
                     print(reason)
                     findings.append(reason)
                     close_calendar_if_open(page)
@@ -535,13 +545,24 @@ def scan_diredawa_adama_oneway() -> list[str]:
     return findings
 
 
+def _has_positive_seats(item: str) -> bool:
+    lower = item.lower()
+    if "no seat cards" in lower or "0 left" in lower or "fully booked" in lower:
+        return False
+    if "->" not in item:
+        return False
+    return bool(
+        re.search(
+            r"(?::\s*([1-9]\d*)\s+left|\b([1-9]\d*)\s+seat\(s\)\s+available)",
+            item,
+            re.IGNORECASE,
+        )
+    )
+
+
 def main() -> None:
-    findings = scan_diredawa_adama_oneway()
-    available = [
-        item
-        for item in findings
-        if " left" in item.lower() or "seat(s) available" in item.lower()
-    ]
+    findings = scan_oneway_route()
+    available = [item for item in findings if _has_positive_seats(item)]
     other = [item for item in findings if item not in available]
 
     if available:
