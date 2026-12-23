@@ -4,7 +4,212 @@ import time
 import requests
 from playwright.sync_api import sync_playwright
 
+PORTAL_URL = "https://import os
+import re
+import time
+import requests
+from playwright.sync_api import sync_playwright
+
 PORTAL_URL = "https://passenger.edrsc.com/"
+BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+
+SCREENSHOT_PATH = "debug_page.png"
+CALENDAR_DEBUG_PATH = "calendar_debug.png"
+STATION_DEBUG_PATH = "station_debug.png"
+
+# Cap how many dates are searched per run (0 = all matching dates).
+MAX_DATES_PER_RUN = int(os.environ.get("MAX_DATES_PER_RUN", "7"))
+MAX_RUN_SECONDS = int(os.environ.get("MAX_RUN_SECONDS", "300"))
+
+# Corridor parity optimization: Adama -> Dire Dawa typically runs on odd calendar days.
+# Options: "odd" | "even" | "all"
+PARITY_FILTER = os.environ.get("PARITY_FILTER", "odd").strip().lower()
+
+# Send a Telegram report on every run (including when all checked dates are fully booked).
+SEND_EVERY_RUN = os.environ.get("SEND_EVERY_RUN", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
+CLASS_LEFT_PATTERN = re.compile(
+    r"(Regular Seat|Economy Bed|VIP Bed)\s+(\d+)\s+left", re.IGNORECASE
+)
+FALLBACK_SEAT_PATTERN = re.compile(
+    r"(\d+)\s+seats?\s+(?:available|left)", re.IGNORECASE
+)
+FULLY_BOOKED_DATE_PATTERN = re.compile(
+    r"fully\s+booked\s+on\s+([A-Za-z]+\s+\d{1,2},\s+\d{4})", re.IGNORECASE
+)
+FULLY_BOOKED_PATTERNS = [
+    re.compile(r"\bfully\s+booked\b", re.IGNORECASE),
+    re.compile(r"\bno\s+trains?\s+(?:available|found)\b", re.IGNORECASE),
+    re.compile(r"\bsold\s+out\b", re.IGNORECASE),
+    re.compile(r"\bno\s+seats?\s+available\b", re.IGNORECASE),
+]
+
+DATE_SELECTOR = (
+    "button.aspect-square, "
+    "[role='gridcell'] button, [role='gridcell'], "
+    ".rdp-day:not(.rdp-day_outside), button[data-day]"
+)
+BACKDROP_SELECTOR = "div.fixed.inset-0"
+
+
+def notify_telegram(text: str) -> None:
+    requests.post(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+        json={"chat_id": CHAT_ID, "text": text, "disable_web_page_preview": True},
+        timeout=20,
+    ).raise_for_status()
+
+
+def is_date_disabled(el) -> bool:
+    disabled_attr = el.get_attribute("disabled") is not None
+    aria_disabled = (el.get_attribute("aria-disabled") or "").lower() == "true"
+    cls = (el.get_attribute("class") or "").lower()
+    return disabled_attr or aria_disabled or "cursor-not-allowed" in cls
+
+
+def matches_parity(day_label: str) -> bool:
+    if PARITY_FILTER == "all":
+        return True
+    if not re.fullmatch(r"\d{1,2}", day_label.strip()):
+        return True
+    day_num = int(day_label.strip())
+    if PARITY_FILTER == "odd":
+        return day_num % 2 == 1
+    if PARITY_FILTER == "even":
+        return day_num % 2 == 0
+    return True
+
+
+def close_calendar_if_open(page) -> None:
+    backdrop = page.locator(BACKDROP_SELECTOR).first
+    if not backdrop.count() or not backdrop.is_visible():
+        return
+
+    for label in (r"^(close|done|cancel|apply|ok)$",):
+        btn = page.locator("button:visible").filter(has_text=re.compile(label, re.I)).first
+        if btn.count():
+            try:
+                btn.click(timeout=3000)
+                page.wait_for_timeout(300)
+                break
+            except Exception:
+                pass
+
+    if backdrop.is_visible():
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(400)
+        except Exception:
+            pass
+
+    if backdrop.is_visible():
+        try:
+            backdrop.click(position={"x": 10, "y": 10}, force=True, timeout=3000)
+            page.wait_for_timeout(300)
+        except Exception:
+            pass
+
+    try:
+        backdrop.wait_for(state="detached", timeout=4000)
+    except Exception:
+        pass
+
+
+def find_date_trigger(page):
+    close_calendar_if_open(page)
+    desktop = page.locator("div.hidden.md\\:block").first
+    scope = desktop if desktop.count() and desktop.is_visible() else page
+
+    candidates = [
+        scope.locator("button:visible").filter(
+            has_text=re.compile(
+                r"depart|date|select\s*date|\b[A-Z][a-z]{2}\s+\d{1,2}\b", re.I
+            )
+        ),
+        page.locator("button:visible").filter(
+            has_text=re.compile(r"depart|date|select\s*date", re.I)
+        ),
+        page.locator(
+            "input[type='date']:visible, "
+            "input[placeholder*='date' i]:visible, "
+            "input[placeholder*='depart' i]:visible"
+        ),
+        page.locator(
+            "[data-testid*='date' i]:visible, "
+            "[aria-label*='date' i]:visible, "
+            "[aria-label*='depart' i]:visible"
+        ),
+    ]
+    for loc in candidates:
+        for i in range(loc.count()):
+            el = loc.nth(i)
+            if el.is_visible() and not el.is_disabled():
+                return el
+
+    visible_buttons = page.locator("button:visible")
+    labels = [
+        " ".join((visible_buttons.nth(i).inner_text() or "").split())[:50]
+        for i in range(min(visible_buttons.count(), 15))
+    ]
+    raise RuntimeError(
+        f"Could not find an enabled visible date picker trigger. Visible buttons sample: {labels}"
+    )
+
+
+def save_screenshot(page, path: str) -> None:
+    try:
+        page.screenshot(path=path, full_page=True, timeout=15000)
+        print(f"Saved screenshot to {path}")
+    except Exception as shot_err:
+        print(f"Could not save screenshot ({path}): {shot_err}")
+
+
+def fill_station_input(
+    page, placeholder_regex: str, station_name: str, station_code: str
+) -> None:
+    inputs = page.locator("input[placeholder]:visible")
+    target = None
+    for i in range(inputs.count()):
+        ph = (inputs.nth(i).get_attribute("placeholder") or "").strip()
+        if re.search(placeholder_regex, ph, re.I):
+            target = inputs.nth(i)
+            break
+
+    if target is None:
+        print(f"Station input matching /{placeholder_regex}/ not found.")
+        return
+
+    target.scroll_into_view_if_needed()
+    target.click(timeout=8000)
+    target.fill("")
+    target.type(station_name, delay=80)
+    page.wait_for_timeout(700)
+
+    name_regex = re.compile(rf"^\s*{re.escape(station_name)}\s*$", re.I)
+    code_regex = re.compile(rf"^\s*{re.escape(station_code)}\s*$", re.I)
+
+    dropdown_btns = page.locator("button:visible").filter(
+        has=page.locator("span", has_text=name_regex)
+    )
+    if dropdown_btns.count() == 0:
+        dropdown_btns = page.locator("button:visible").filter(
+            has=page.locator("span", has_text=code_regex)
+        )
+    if dropdown_btns.count() == 0:
+        dropdown_btns = page.locator("button:visible").filter(
+            has_text=re.compile(
+                rf"\b({re.escape(station_name)}|{re.escape(station_code)})\b", re.I
+            )
+        )
+
+    clicked = False
+    for ipassenger.edrsc.com/"
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
