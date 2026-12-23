@@ -171,7 +171,6 @@ def fill_station_input(
     target.type(station_name, delay=80)
     page.wait_for_timeout(700)
 
-    # EDR dropdown options are <button type="button"> rows containing e.g. "Adama ADM" or "Dire Dawa DIR".
     name_regex = re.compile(rf"^\s*{re.escape(station_name)}\s*$", re.I)
     code_regex = re.compile(rf"^\s*{re.escape(station_code)}\s*$", re.I)
 
@@ -498,4 +497,17 @@ def main() -> None:
     available = [item for item in findings if not item.lower().endswith(": fully booked")]
     if available:
         msg = (
-            "EDR One Way (Ad
+            "EDR One Way (Adama -> Dire Dawa, Ethiopian):\n"
+            + "\n".join(f"• {item}" for item in available)
+            + f"\n{PORTAL_URL}"
+        )
+        notify_telegram(msg)
+        print("Alert sent:", available)
+    elif findings:
+        print("Status:", findings)
+    else:
+        print("No available seats found.")
+
+
+if __name__ == "__main__":
+    main()
