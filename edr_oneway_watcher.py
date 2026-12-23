@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import requests
 from playwright.sync_api import sync_playwright
 
@@ -7,6 +8,11 @@ PORTAL_URL = "https://passenger.edrsc.com/"
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 SCREENSHOT_PATH = "debug_page.png"
+
+# Cap how many non-grayed-out dates are searched per GitHub Actions run.
+# Set MAX_DATES_PER_RUN=0 to scan all enabled dates without capping.
+MAX_DATES_PER_RUN = int(os.environ.get("MAX_DATES_PER_RUN", "7"))
+MAX_RUN_SECONDS = int(os.environ.get("MAX_RUN_SECONDS", "300"))
 
 # Matches e.g. "12 seat available", "4 seats available", "1014 seats left"
 SEAT_PATTERN = re.compile(r"(\d+)\s+seats?\s+(?:available|left)", re.IGNORECASE)
@@ -55,7 +61,6 @@ def find_date_trigger(page):
             if el.is_visible():
                 return el
 
-    # Log visible buttons/inputs to make selector tuning easy in GitHub Actions logs
     visible_buttons = page.locator("button:visible")
     labels = []
     for i in range(min(visible_buttons.count(), 15)):
@@ -98,6 +103,7 @@ def select_one_way_form(page) -> None:
 
 def scan_adama_diredawa_oneway() -> list[str]:
     findings: list[str] = []
+    started_at = time.monotonic()
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -119,7 +125,23 @@ def scan_adama_diredawa_oneway() -> list[str]:
 
             page.keyboard.press("Escape")
 
-            for label, idx in enabled_dates:
+            total_enabled = len(enabled_dates)
+            if MAX_DATES_PER_RUN > 0:
+                enabled_dates = enabled_dates[:MAX_DATES_PER_RUN]
+            print(
+                f"Scanning {len(enabled_dates)} of {total_enabled} enabled dates "
+                f"(MAX_DATES_PER_RUN={MAX_DATES_PER_RUN})."
+            )
+
+            for checked_count, (label, idx) in enumerate(enabled_dates, start=1):
+                elapsed = time.monotonic() - started_at
+                if elapsed >= MAX_RUN_SECONDS:
+                    print(
+                        f"Stopping early after {checked_count - 1} dates "
+                        f"(elapsed {elapsed:.1f}s >= MAX_RUN_SECONDS={MAX_RUN_SECONDS}s)."
+                    )
+                    break
+
                 trigger = find_date_trigger(page)
                 trigger.scroll_into_view_if_needed()
                 trigger.click(timeout=15000)
