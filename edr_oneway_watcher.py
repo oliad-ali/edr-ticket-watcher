@@ -7,7 +7,9 @@ from playwright.sync_api import sync_playwright
 PORTAL_URL = "https://passenger.edrsc.com/"
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+
 SCREENSHOT_PATH = "debug_page.png"
+CALENDAR_DEBUG_PATH = "calendar_debug.png"
 
 # Cap how many non-grayed-out dates are searched per GitHub Actions run.
 # Set MAX_DATES_PER_RUN=0 to scan all enabled dates without capping.
@@ -16,8 +18,11 @@ MAX_RUN_SECONDS = int(os.environ.get("MAX_RUN_SECONDS", "300"))
 
 # Matches e.g. "12 seat available", "4 seats available", "1014 seats left"
 SEAT_PATTERN = re.compile(r"(\d+)\s+seats?\s+(?:available|left)", re.IGNORECASE)
+
 DATE_SELECTOR = (
-    "[role='gridcell'] button, .rdp-day:not(.rdp-day_outside), button[data-day]"
+    "[role='gridcell'] button, [role='gridcell'], "
+    ".rdp-day:not(.rdp-day_outside), button[data-day], "
+    "table button, .calendar button, .datepicker button"
 )
 
 
@@ -34,7 +39,7 @@ def is_date_disabled(el) -> bool:
     disabled_attr = el.get_attribute("disabled") is not None
     cls = (el.get_attribute("class") or "").lower()
     return aria_disabled == "true" or disabled_attr or any(
-        token in cls for token in ("disabled", "gray", "grey", "inactive", "past")
+        token in cls for token in ("disabled", "gray", "grey", "inactive", "past", "outside")
     )
 
 
@@ -73,12 +78,23 @@ def find_date_trigger(page):
     )
 
 
-def save_failure_screenshot(page) -> None:
+def save_screenshot(page, path: str) -> None:
     try:
-        page.screenshot(path=SCREENSHOT_PATH, full_page=True, timeout=15000)
-        print(f"Saved failure screenshot to {SCREENSHOT_PATH}")
+        page.screenshot(path=path, full_page=True, timeout=15000)
+        print(f"Saved screenshot to {path}")
     except Exception as shot_err:
-        print(f"Could not save failure screenshot: {shot_err}")
+        print(f"Could not save screenshot ({path}): {shot_err}")
+
+
+def log_form_controls(page) -> None:
+    selects = page.locator("select:visible")
+    print(f"Visible <select> count: {selects.count()}")
+    for i in range(min(selects.count(), 5)):
+        opts = [
+            " ".join((o.inner_text() or "").split())
+            for o in selects.nth(i).locator("option").all()[:8]
+        ]
+        print(f"  select[{i}] options sample: {opts}")
 
 
 def select_one_way_form(page) -> None:
@@ -101,6 +117,30 @@ def select_one_way_form(page) -> None:
         nat_select.select_option(label=re.compile("ethiopian", re.I))
 
 
+def collect_enabled_dates(page) -> list[tuple[str, int]]:
+    page.wait_for_timeout(800)
+    raw_count = page.locator(DATE_SELECTOR).count()
+    vis_locator = page.locator(f"{DATE_SELECTOR}:visible")
+    vis_count = vis_locator.count()
+    print(f"Calendar locator counts -> raw: {raw_count}, visible: {vis_count}")
+
+    enabled_dates: list[tuple[str, int]] = []
+    for idx in range(vis_count):
+        btn = vis_locator.nth(idx)
+        label = (btn.get_attribute("aria-label") or btn.inner_text() or "").strip()
+        if label and re.fullmatch(r"\d{1,2}", label) and not is_date_disabled(btn):
+            enabled_dates.append((label, idx))
+
+    if not enabled_dates:
+        for idx in range(vis_count):
+            btn = vis_locator.nth(idx)
+            label = (btn.get_attribute("aria-label") or btn.inner_text() or "").strip()
+            if label and not is_date_disabled(btn):
+                enabled_dates.append((label, idx))
+
+    return enabled_dates
+
+
 def scan_adama_diredawa_oneway() -> list[str]:
     findings: list[str] = []
     started_at = time.monotonic()
@@ -110,18 +150,16 @@ def scan_adama_diredawa_oneway() -> list[str]:
         page = browser.new_page(viewport={"width": 1366, "height": 900})
         try:
             select_one_way_form(page)
+            log_form_controls(page)
 
             trigger = find_date_trigger(page)
             trigger.scroll_into_view_if_needed()
             trigger.click(timeout=15000)
 
-            day_buttons = page.locator(f"{DATE_SELECTOR}:visible")
-            enabled_dates: list[tuple[str, int]] = []
-            for idx in range(day_buttons.count()):
-                btn = day_buttons.nth(idx)
-                label = (btn.get_attribute("aria-label") or btn.inner_text() or "").strip()
-                if label and not is_date_disabled(btn):
-                    enabled_dates.append((label, idx))
+            enabled_dates = collect_enabled_dates(page)
+            if not enabled_dates:
+                save_screenshot(page, CALENDAR_DEBUG_PATH)
+                return findings
 
             page.keyboard.press("Escape")
 
@@ -145,6 +183,7 @@ def scan_adama_diredawa_oneway() -> list[str]:
                 trigger = find_date_trigger(page)
                 trigger.scroll_into_view_if_needed()
                 trigger.click(timeout=15000)
+                page.wait_for_timeout(600)
 
                 day_buttons = page.locator(f"{DATE_SELECTOR}:visible")
                 if idx >= day_buttons.count():
@@ -168,7 +207,7 @@ def scan_adama_diredawa_oneway() -> list[str]:
 
                 select_one_way_form(page)
         except Exception:
-            save_failure_screenshot(page)
+            save_screenshot(page, SCREENSHOT_PATH)
             raise
         finally:
             browser.close()
