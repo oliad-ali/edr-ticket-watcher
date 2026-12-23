@@ -1,4 +1,4 @@
-name: EDR One-Way Watcher
+name: EDR One-Way Watcher (Dire Dawa -> Adama)
 
 on:
   schedule:
@@ -11,13 +11,13 @@ on:
         default: "7"
         type: string
       parity_filter:
-        description: "Calendar day parity for Adama -> Dire Dawa (odd, even, all)"
+        description: "Calendar day parity for Dire Dawa -> Adama (even, odd, all)"
         required: false
-        default: "odd"
+        default: "even"
         type: choice
         options:
-          - odd
           - even
+          - odd
           - all
       send_every_run:
         description: "Send Telegram status report even when no seats are available"
@@ -38,7 +38,7 @@ jobs:
       - name: Verify script version
         run: |
           git rev-parse --short HEAD
-          grep -n "PARITY_FILTER\|SEND_EVERY_RUN\|FULLY_BOOKED_PATTERNS\|result_day_" edr_oneway_watcher.py
+          grep -n "PARITY_FILTER\|SEND_EVERY_RUN\|FULLY_BOOKED_PATTERNS\|result_day_\|ORIGIN_NAME" edr_oneway_watcher.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -57,7 +57,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           MAX_DATES_PER_RUN: ${{ inputs.max_dates_per_run || '7' }}
-          PARITY_FILTER: ${{ inputs.parity_filter || 'odd' }}
+          PARITY_FILTER: ${{ inputs.parity_filter || 'even' }}
           SEND_EVERY_RUN: ${{ inputs.send_every_run || 'true' }}
           MAX_RUN_SECONDS: "300"
         run: python edr_oneway_watcher.py
