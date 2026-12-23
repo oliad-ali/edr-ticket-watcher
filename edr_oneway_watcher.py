@@ -6,7 +6,9 @@ from playwright.sync_api import sync_playwright
 PORTAL_URL = "https://passenger.edrsc.com/"
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+SCREENSHOT_PATH = "debug_page.png"
 
+# Matches e.g. "12 seat available", "4 seats available", "1014 seats left"
 SEAT_PATTERN = re.compile(r"(\d+)\s+seats?\s+(?:available|left)", re.IGNORECASE)
 DATE_SELECTOR = (
     "[role='gridcell'] button, .rdp-day:not(.rdp-day_outside), button[data-day]"
@@ -30,22 +32,67 @@ def is_date_disabled(el) -> bool:
     )
 
 
+def find_date_trigger(page):
+    candidates = [
+        page.locator("button:visible").filter(
+            has_text=re.compile(r"depart|date|select\s*date", re.I)
+        ),
+        page.locator(
+            "input[type='date']:visible, "
+            "input[placeholder*='date' i]:visible, "
+            "input[placeholder*='depart' i]:visible"
+        ),
+        page.locator(
+            "[data-testid*='date' i]:visible, "
+            "[aria-label*='date' i]:visible, "
+            "[aria-label*='depart' i]:visible"
+        ),
+    ]
+    for loc in candidates:
+        count = loc.count()
+        for i in range(count):
+            el = loc.nth(i)
+            if el.is_visible():
+                return el
+
+    # Log visible buttons/inputs to make selector tuning easy in GitHub Actions logs
+    visible_buttons = page.locator("button:visible")
+    labels = []
+    for i in range(min(visible_buttons.count(), 15)):
+        txt = " ".join((visible_buttons.nth(i).inner_text() or "").split())
+        if txt:
+            labels.append(txt[:50])
+    raise RuntimeError(
+        "Could not find a visible date picker trigger. "
+        f"Visible buttons sample: {labels}"
+    )
+
+
+def save_failure_screenshot(page) -> None:
+    try:
+        page.screenshot(path=SCREENSHOT_PATH, full_page=True, timeout=15000)
+        print(f"Saved failure screenshot to {SCREENSHOT_PATH}")
+    except Exception as shot_err:
+        print(f"Could not save failure screenshot: {shot_err}")
+
+
 def select_one_way_form(page) -> None:
-    page.goto(PORTAL_URL, wait_until="networkidle", timeout=45000)
+    page.goto(PORTAL_URL, wait_until="domcontentloaded", timeout=45000)
+    page.wait_for_load_state("networkidle", timeout=20000)
 
     one_way = page.get_by_role("button", name=re.compile(r"^one\s*way$", re.I)).or_(
         page.get_by_text(re.compile(r"^one\s*way$", re.I)).first
     )
-    if one_way.count():
+    if one_way.count() and one_way.first.is_visible():
         one_way.first.click()
 
-    selects = page.locator("select")
+    selects = page.locator("select:visible")
     if selects.count() >= 2:
         selects.nth(0).select_option(label=re.compile("adama", re.I))
         selects.nth(1).select_option(label=re.compile("dire dawa", re.I))
 
-    nat_select = page.locator("select", has_text=re.compile("ethiopian", re.I)).first
-    if nat_select.count():
+    nat_select = page.locator("select:visible", has_text=re.compile("ethiopian", re.I)).first
+    if nat_select.count() and nat_select.is_visible():
         nat_select.select_option(label=re.compile("ethiopian", re.I))
 
 
@@ -55,48 +102,54 @@ def scan_adama_diredawa_oneway() -> list[str]:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1366, "height": 900})
-        select_one_way_form(page)
-
-        date_trigger = page.locator(
-            "input[type='date'], [data-testid*='date'], button:has-text('Date'), button:has-text('Departure')"
-        ).first
-        date_trigger.click()
-
-        day_buttons = page.locator(DATE_SELECTOR)
-        enabled_dates: list[tuple[str, int]] = []
-        for idx in range(day_buttons.count()):
-            btn = day_buttons.nth(idx)
-            label = (btn.get_attribute("aria-label") or btn.inner_text() or "").strip()
-            if label and not is_date_disabled(btn):
-                enabled_dates.append((label, idx))
-
-        page.keyboard.press("Escape")
-
-        for label, idx in enabled_dates:
-            page.locator(
-                "input[type='date'], [data-testid*='date'], button:has-text('Date'), button:has-text('Departure')"
-            ).first.click()
-
-            day_buttons = page.locator(DATE_SELECTOR)
-            if idx >= day_buttons.count():
-                continue
-            day_buttons.nth(idx).click()
-
-            page.get_by_role("button", name=re.compile(r"^search(\s+trains)?$", re.I)).first.click()
-            page.wait_for_timeout(2500)
-
-            body_text = page.inner_text("body")
-            if re.search(r"fully\s*booked", body_text, re.IGNORECASE):
-                select_one_way_form(page)
-                continue
-
-            matches = SEAT_PATTERN.findall(body_text)
-            if matches:
-                findings.append(f"{label}: {', '.join(matches)}")
-
+        try:
             select_one_way_form(page)
 
-        browser.close()
+            trigger = find_date_trigger(page)
+            trigger.scroll_into_view_if_needed()
+            trigger.click(timeout=15000)
+
+            day_buttons = page.locator(f"{DATE_SELECTOR}:visible")
+            enabled_dates: list[tuple[str, int]] = []
+            for idx in range(day_buttons.count()):
+                btn = day_buttons.nth(idx)
+                label = (btn.get_attribute("aria-label") or btn.inner_text() or "").strip()
+                if label and not is_date_disabled(btn):
+                    enabled_dates.append((label, idx))
+
+            page.keyboard.press("Escape")
+
+            for label, idx in enabled_dates:
+                trigger = find_date_trigger(page)
+                trigger.scroll_into_view_if_needed()
+                trigger.click(timeout=15000)
+
+                day_buttons = page.locator(f"{DATE_SELECTOR}:visible")
+                if idx >= day_buttons.count():
+                    continue
+                day_buttons.nth(idx).click(timeout=15000)
+
+                search_btn = page.get_by_role(
+                    "button", name=re.compile(r"^search(\s+trains)?$", re.I)
+                ).first
+                search_btn.click(timeout=15000)
+                page.wait_for_timeout(2500)
+
+                body_text = page.inner_text("body")
+                if re.search(r"fully\s*booked", body_text, re.IGNORECASE):
+                    select_one_way_form(page)
+                    continue
+
+                matches = SEAT_PATTERN.findall(body_text)
+                if matches:
+                    findings.append(f"{label}: {', '.join(matches)}")
+
+                select_one_way_form(page)
+        except Exception:
+            save_failure_screenshot(page)
+            raise
+        finally:
+            browser.close()
 
     return findings
 
