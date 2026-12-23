@@ -1,4 +1,4 @@
-name: EDR One-Way Watcher
+name: EDR Round-Trip Watcher
 
 on:
   schedule:
@@ -6,19 +6,24 @@ on:
   workflow_dispatch:
     inputs:
       max_dates_per_run:
-        description: "Max matching dates to check per run (0 = all enabled dates)"
+        description: "Max outbound dates to check per run (0 = all enabled dates)"
+        required: false
+        default: "0"
+        type: string
+      min_return_gap:
+        description: "Minimum day-number gap between departure and return (0 = same-day/next)"
         required: false
         default: "0"
         type: string
       parity_filter:
-        description: "Calendar day parity filter (all, even, odd)"
+        description: "Outbound calendar day parity filter (all, odd, even)"
         required: false
         default: "all"
         type: choice
         options:
           - all
-          - even
           - odd
+          - even
       send_every_run:
         description: "Send Telegram status report even when no seats are available"
         required: false
@@ -28,8 +33,12 @@ on:
           - "true"
           - "false"
 
+concurrency:
+  group: edr-roundtrip-watcher-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  check-tickets:
+  check-roundtrip-tickets:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -38,7 +47,7 @@ jobs:
       - name: Verify script version
         run: |
           git rev-parse --short HEAD
-          grep -n "PARITY_FILTER\|SEND_EVERY_RUN\|FULLY_BOOKED_PATTERNS\|result_day_\|MAX_DATES_PER_RUN" edr_oneway_watcher.py
+          grep -n "MIN_RETURN_GAP\|scan_roundtrip\|select_round_trip_form\|result_rt_" edr_roundtrip_watcher.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -52,24 +61,29 @@ jobs:
       - name: Install Playwright Chromium
         run: playwright install --with-deps chromium
 
-      - name: Run EDR one-way watcher
+      - name: Run EDR round-trip watcher
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ORIGIN_NAME: "Adama"
+          ORIGIN_CODE: "ADM"
+          DEST_NAME: "Dire Dawa"
+          DEST_CODE: "DIR"
           MAX_DATES_PER_RUN: ${{ inputs.max_dates_per_run || '0' }}
+          MIN_RETURN_GAP: ${{ inputs.min_return_gap || '0' }}
           PARITY_FILTER: ${{ inputs.parity_filter || 'all' }}
           SEND_EVERY_RUN: ${{ inputs.send_every_run || 'true' }}
           MAX_RUN_SECONDS: "300"
-        run: python edr_oneway_watcher.py
+        run: python edr_roundtrip_watcher.py
 
       - name: Upload debug screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-debug
+          name: playwright-roundtrip-debug
           path: |
             debug_page.png
             calendar_debug.png
             station_debug.png
-            result_day_*.png
+            result_rt_*.png
           if-no-files-found: ignore
