@@ -4,30 +4,49 @@ on:
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
+    inputs:
+      max_dates_per_run:
+        description: "Max non-grayed-out dates to check per run (0 = all)"
+        required: false
+        default: "7"
+        type: string
 
 jobs:
   check-tickets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify script version
+        run: |
+          git rev-parse --short HEAD
+          grep -n "find_date_trigger\|MAX_DATES_PER_RUN\|save_failure_screenshot" edr_oneway_watcher.py
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
-      - name: Install Python packages
+
+      - name: Install Python dependencies
         run: pip install -r requirements.txt
-      - name: Install Chromium
+
+      - name: Install Playwright Chromium
         run: playwright install --with-deps chromium
-      - name: Run watcher
+
+      - name: Run EDR one-way watcher
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          MAX_DATES_PER_RUN: "7"
+          MAX_DATES_PER_RUN: ${{ inputs.max_dates_per_run || '7' }}
           MAX_RUN_SECONDS: "300"
         run: python edr_oneway_watcher.py
+
       - name: Upload debug screenshot on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-debug
           path: debug_page.png
+          if-no-files-found: ignore
