@@ -467,11 +467,13 @@ def scan_adama_diredawa_oneway() -> list[str]:
 
                 fully_booked, booked_date = is_fully_booked_card_visible(page)
                 if fully_booked:
-                    print(
-                        f"Skip day {label}"
+                    status = (
+                        f"Day {label}"
                         + (f" ({booked_date})" if booked_date else "")
-                        + ": Fully booked"
+                        + ": fully booked"
                     )
+                    print(status)
+                    findings.append(status)
                     if not click_change_date_if_present(page):
                         select_one_way_form(page, reload_page=True)
                     continue
@@ -493,17 +495,7 @@ def scan_adama_diredawa_oneway() -> list[str]:
 
 def main() -> None:
     findings = scan_adama_diredawa_oneway()
-    if findings:
+    available = [item for item in findings if not item.lower().endswith(": fully booked")]
+    if available:
         msg = (
-            "EDR One Way (Adama -> Dire Dawa, Ethiopian):\n"
-            + "\n".join(f"• {item}" for item in findings)
-            + f"\n{PORTAL_URL}"
-        )
-        notify_telegram(msg)
-        print("Alert sent:", findings)
-    else:
-        print("No available seats found.")
-
-
-if __name__ == "__main__":
-    main()
+            "EDR One Way (Ad
