@@ -621,9 +621,9 @@ def main() -> None:
             browser.close()
 
     header = (
-        "EDR Both Directions (Ethiopian) — SEATS AVAILABLE:"
+        "EDR Both Directions (made by Oliad Ali) — SEATS AVAILABLE:"
         if any_available
-        else "EDR Both Directions (Ethiopian) — REPORT:"
+        else "EDR Both Directions (made by Oliad Ali) — REPORT:"
     )
     msg = f"{header}\n\n" + "\n\n".join(sections) + f"\n\n{PORTAL_URL}"
 
