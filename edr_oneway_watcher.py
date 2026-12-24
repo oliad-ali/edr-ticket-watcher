@@ -66,12 +66,29 @@ DATE_SELECTOR = (
 BACKDROP_SELECTOR = "div.fixed.inset-0"
 
 
+def send_telegram_message(bot_token: str, text: str, parse_mode: str = "Markdown") -> None:
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    for chat_id in CHAT_IDS:
+        try:
+            r = requests.post(
+                url,
+                json={
+                    "chat_id": chat_id,
+                    "text": text,
+                    "parse_mode": parse_mode,
+                    "disable_web_page_preview": True,
+                },
+                timeout=20,
+            )
+            if r.status_code >= 300:
+                print(f"[tg] failed {chat_id}: {r.status_code} {r.text}")
+        except Exception as e:
+            print(f"[tg] error {chat_id}: {e}")
+
+
 def notify_telegram(text: str) -> None:
-    requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-        json={"chat_id": CHAT_ID, "text": text, "disable_web_page_preview": True},
-        timeout=20,
-    ).raise_for_status()
+    send_telegram_message(BOT_TOKEN, text, parse_mode="Markdown")
+
 
 
 def is_date_disabled(el) -> bool:
