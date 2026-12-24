@@ -7,7 +7,13 @@ from playwright.sync_api import sync_playwright
 
 PORTAL_URL = "https://passenger.edrsc.com/"
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+
+CHAT_IDS = [
+    cid.strip()
+    for cid in re.split(r"[\s,;]+", os.environ["TELEGRAM_CHAT_ID"].strip())
+    if cid.strip()
+]
+CHAT_ID = CHAT_IDS[0] if CHAT_IDS else ""
 
 EAT = timezone(timedelta(hours=3))
 
